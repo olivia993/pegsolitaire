@@ -1,6 +1,7 @@
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, filedialog, messagebox
 import random
+import json
 
 class Game:
     def __init__(self, board_size=7, board_type="English"):
@@ -152,6 +153,13 @@ class BoardUI:
 
         self.game = Game()
 
+        self.recording = False
+        self.replaying = False
+        self.recording_file = None
+        self.game_events = []
+        self.replay_events = []
+        self.replay_index = 0
+
         self.title_label = tk.Label(
             root,
             text="Peg Solitaire",
@@ -226,6 +234,27 @@ class BoardUI:
         self.canvas.pack(padx=40, pady=10)
         self.canvas.bind("<Button-1>", self.handle_click)
 
+        record = tk.Frame(root)
+        record.pack(pady=5)
+
+        tk.Button(
+            record,
+            text="Record Game",
+            command=self.start_recording
+        ).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(
+            record,
+            text="Save Recording",
+            command=self.save_recording
+        ).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(
+            record,
+            text="Replay Game",
+            command=self.load_recording
+        ).pack(side=tk.LEFT, padx=5)
+
         self.draw_board()
 
     def new_game(self):
@@ -290,7 +319,7 @@ class BoardUI:
                     )
 
     def handle_click(self, event):
-        if self.auto_playing:
+        if self.auto_playing or self.replaying:
             return
 
         col = event.x // self.cell_size
@@ -302,10 +331,11 @@ class BoardUI:
 
         if self.selected_piece is not None and (row, col) in self.valid_moves:
 
-            self.game.make_move(
-                self.selected_piece,
-                (row, col)
-            )
+            start = self.selected_piece
+            destination = (row, col)
+
+            if self.game.make_move(start, destination):
+                self.record_move(start, destination)
 
             self.selected_piece = None
             self.valid_moves = {}
@@ -354,6 +384,9 @@ class BoardUI:
         if self.auto_playing:
             return
 
+        if self.recording:
+            self.recording_mode = "Automated"
+
         self.auto_playing = True
         self.play_random_move()
 
@@ -370,7 +403,8 @@ class BoardUI:
 
         start, destination = move
 
-        self.game.make_move(start, destination)
+        if self.game.make_move(start, destination):
+            self.record_move(start, destination)
 
         self.draw_board()
 
@@ -385,10 +419,11 @@ class BoardUI:
         )
 
     def randomize_game(self):
-        if self.auto_playing:
+        if self.auto_playing or self.replaying:
             return
 
         self.game.randomize_board()
+        self.record_randomize()
 
         self.selected_piece = None
         self.valid_moves = {}
@@ -397,6 +432,169 @@ class BoardUI:
 
         if self.game.is_game_over():
             self.show_game_over()
+
+    def start_recording(self):
+        filename = filedialog.asksaveasfilename(
+            defaultextension=".txt",
+            filetypes=[("Text Files", "*.txt")]
+        )
+
+        if not filename:
+            return
+
+        self.recording_file = filename
+        self.game_events = []
+        self.recording = True
+        self.recording_mode = (
+            "Automated" if self.auto_playing else "Manual"
+        )
+
+        messagebox.showinfo(
+            "Recording",
+            "Game recording started!"
+        )
+
+    def record_move(self, start, destination):
+        if self.recording:
+            self.game_events.append({
+                "type": "move",
+                "start": start,
+                "destination": destination
+            })
+
+    def record_randomize(self):
+        if self.recording:
+            self.game_events.append({
+                "type": "randomize",
+                "board": [row[:] for row in self.game.board]
+            })
+
+    def save_recording(self):
+        if not self.recording_file:
+            return
+
+        data = {
+            "board_size": self.game.board_size,
+            "board_type": self.game.board_type,
+            "game_mode": self.recording_mode,
+            "events": self.game_events
+        }
+
+        try:
+            with open(self.recording_file, "w") as file:
+                json.dump(data, file, indent=4)
+
+            self.recording = False
+
+            messagebox.showinfo(
+                "Recording Saved",
+                "Game recording saved successfully!"
+            )
+
+        except OSError as error:
+            messagebox.showerror("File Error", str(error))
+
+    def load_recording(self):
+        filename = filedialog.askopenfilename(
+            filetypes=[("Text Files", "*.txt")]
+        )
+
+        if not filename:
+            return
+
+        try:
+            with open(filename, "r") as file:
+                data = json.load(file)
+
+            self.game = Game(
+                data["board_size"],
+                data["board_type"]
+            )
+
+            self.replay_events = data["events"]
+            self.replay_index = 0
+
+            self.selected_piece = None
+            self.valid_moves = {}
+
+            self.replaying = True
+            self.auto_playing = False
+
+            self.canvas.config(
+                width=self.game.board_size * self.cell_size,
+                height=self.game.board_size * self.cell_size
+            )
+
+            self.draw_board()
+
+            self.root.after(
+                500,
+                self.replay_next_event
+            )
+
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.replaying = False
+
+            messagebox.showerror(
+                "Replay Error",
+                f"Could not load recording: {error}"
+            )
+
+    def replay_next_event(self):
+
+        if not self.replaying:
+            return
+
+        if self.replay_index >= len(self.replay_events):
+            self.replaying = False
+
+            if self.game.is_game_over():
+                self.show_game_over()
+
+            messagebox.showinfo(
+                "Replay Complete",
+                "Game replay finished!"
+            )
+            return
+
+        event = self.replay_events[self.replay_index]
+
+        if event["type"] == "move":
+
+            start = tuple(event["start"])
+            destination = tuple(event["destination"])
+
+            if not self.game.make_move(start, destination):
+                self.replaying = False
+
+                messagebox.showerror(
+                    "Replay Error",
+                    "The recorded move is invalid."
+                )
+                return
+
+        elif event["type"] == "randomize":
+
+            self.game.board = [
+                row[:] for row in event["board"]
+            ]
+
+        else:
+            self.replaying = False
+            messagebox.showerror(
+                "Replay Error",
+                "Unknown event type."
+            )
+            return
+
+        self.replay_index += 1
+
+        self.draw_board()
+
+        self.root.after(
+            500,
+            self.replay_next_event
+        )
 
 if __name__ == "__main__":
     root = tk.Tk()
